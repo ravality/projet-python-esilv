@@ -104,3 +104,5 @@ for b in bulletins:
         })
 
 print("Nombre de lignes collectées :", len(lignes_dataframe))
+
+c bon pour etapes 1 2 3 
