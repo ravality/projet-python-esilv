@@ -1,3 +1,106 @@
-print("hello word 1111111")
-test 
-yo
+import feedparser
+import requests
+import time
+
+#ÉTAPE 1
+url_rss = "https://www.cert.ssi.gouv.fr/avis/feed/"
+rss_feed = feedparser.parse(url_rss)
+
+bulletins = []
+for entry in rss_feed.entries[:3]:  # Enlève [:3] quand tout est testé
+    lien_propre = entry.link if entry.link.endswith("/") else entry.link + "/"
+    bulletins.append({
+        "titre": entry.title,
+        "type": "Avis",
+        "date": entry.published,
+        "lien": entry.link,
+        "lien_json": lien_propre + "json/",
+        "cves": []
+    })
+
+#ÉTAPE 2
+for b in bulletins:
+    response = requests.get(b["lien_json"])
+    if response.status_code == 200:
+        data = response.json()
+        b["cves"] = [item["name"] for item in data.get("cves", [])]
+    time.sleep(2)
+
+#ÉTAPE 3
+lignes_dataframe = []
+
+for b in bulletins:
+    for cve_id in b["cves"]:
+        print(f"Enrichissement de {cve_id}...")
+        
+        #API MITRE
+        url_mitre = f"https://cveawg.mitre.org/api/cve/{cve_id}"
+        resp_mitre = requests.get(url_mitre)
+        
+        description = "Non disponible"
+        cvss_score = None
+        cwe = "Non disponible"
+        cwe_desc = "Non disponible"
+        vendor = "Non disponible"
+        product_name = "Non disponible"
+        versions = "Non disponible"
+        
+        if resp_mitre.status_code == 200:
+            cna = resp_mitre.json().get("containers", {}).get("cna", {})
+            
+      
+            descs = cna.get("descriptions", [])
+            if descs:
+                description = descs[0].get("value", "Non disponible")
+            
+           
+            metrics = cna.get("metrics", [])
+            if metrics:
+                if "cvssV3_1" in metrics[0]:
+                    cvss_score = metrics[0]["cvssV3_1"].get("baseScore")
+                elif "cvssV3_0" in metrics[0]:
+                    cvss_score = metrics[0]["cvssV3_0"].get("baseScore")
+         
+            problemtype = cna.get("problemTypes", [])
+            if problemtype and "descriptions" in problemtype[0]:
+                cwe = problemtype[0]["descriptions"][0].get("cweId", "Non disponible")
+                cwe_desc = problemtype[0]["descriptions"][0].get("description", "Non disponible")
+         
+            affected = cna.get("affected", [])
+            if affected:
+                vendor = affected[0].get("vendor", "Non disponible")
+                product_name = affected[0].get("product", "Non disponible")
+                vers_list = [v["version"] for v in affected[0].get("versions", []) if v.get("status") == "affected"]
+                versions = ", ".join(vers_list) if vers_list else "Non disponible"
+        
+        time.sleep(2) 
+        
+        # API EPSS
+        url_epss = f"https://api.first.org/data/v1/epss?cve={cve_id}"
+        resp_epss = requests.get(url_epss)
+        epss_score = None
+        
+        if resp_epss.status_code == 200:
+            epss_data = resp_epss.json().get("data", [])
+            if epss_data:
+                epss_score = float(epss_data[0]["epss"])
+                
+        time.sleep(2)  
+        
+      
+        lignes_dataframe.append({
+            "Titre ANSSI": b["titre"],
+            "Type": b["type"],
+            "Date": b["date"],
+            "CVE": cve_id,
+            "CVSS": cvss_score,
+            "CWE": cwe,
+            "EPSS": epss_score,
+            "Lien": b["lien"],
+            "Description": description,
+            "Éditeur": vendor,
+            "Produit": product_name,
+            "Versions affectées": versions
+        })
+
+print("Nombre de lignes collectées :", len(lignes_dataframe))
