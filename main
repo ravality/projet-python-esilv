@@ -24,6 +24,7 @@ for b in bulletins:
     if response.status_code == 200:
         data = response.json()
         b["cves"] = [item["name"] for item in data.get("cves", [])]
+        b["id_anssi"] = data.get("reference", "Non disponible")
     time.sleep(2)
 
 #ÉTAPE 3
@@ -39,6 +40,7 @@ for b in bulletins:
         
         description = "Non disponible"
         cvss_score = None
+        cvss_severity = "Non disponible"
         cwe = "Non disponible"
         cwe_desc = "Non disponible"
         vendor = "Non disponible"
@@ -58,8 +60,10 @@ for b in bulletins:
             if metrics:
                 if "cvssV3_1" in metrics[0]:
                     cvss_score = metrics[0]["cvssV3_1"].get("baseScore")
+                    cvss_severity = metrics[0]["cvssV3_1"].get("baseSeverity","Non disponible")
                 elif "cvssV3_0" in metrics[0]:
                     cvss_score = metrics[0]["cvssV3_0"].get("baseScore")
+                    cvss_severity = metrics[0]["cvssV3_0"].get("baseSeverity", "Non disponible")
          
             problemtype = cna.get("problemTypes", [])
             if problemtype and "descriptions" in problemtype[0]:
@@ -89,12 +93,15 @@ for b in bulletins:
         
       
         lignes_dataframe.append({
+            "ID ANSSI": b["id_anssi"],
             "Titre ANSSI": b["titre"],
             "Type": b["type"],
             "Date": b["date"],
             "CVE": cve_id,
             "CVSS": cvss_score,
+            "Base Severity": cvss_severity,
             "CWE": cwe,
+            "CWE Description": cwe_desc,
             "EPSS": epss_score,
             "Lien": b["lien"],
             "Description": description,
@@ -106,3 +113,4 @@ for b in bulletins:
 print("Nombre de lignes collectées :", len(lignes_dataframe))
 
 c bon pour etapes 1 2 3 
+et donc tout les donnes sont dans ligne_dataframe
