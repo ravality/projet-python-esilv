@@ -1,43 +1,53 @@
 import feedparser
 import requests
 import time
+import re
 
-#ÉTAPE 1
-url_rss = "https://www.cert.ssi.gouv.fr/avis/feed/"
-rss_feed = feedparser.parse(url_rss)
+# ÉTAPE 1
+flux_rss = {
+    "Avis": "https://www.cert.ssi.gouv.fr/avis/feed/",
+    "Alerte": "https://www.cert.ssi.gouv.fr/alerte/feed/"
+}
 
 bulletins = []
-for entry in rss_feed.entries[:3]:  # Enlève [:3] quand tout est testé
-    lien_propre = entry.link if entry.link.endswith("/") else entry.link + "/"
-    bulletins.append({
-        "titre": entry.title,
-        "type": "Avis",
-        "date": entry.published,
-        "lien": entry.link,
-        "lien_json": lien_propre + "json/",
-        "cves": []
-    })
+for type_bulletin, url_rss in flux_rss.items():
+    rss_feed = feedparser.parse(url_rss)
+    for entry in rss_feed.entries[:3]:  # Enlève [:3] quand tout est bon et teste
+        lien_propre = entry.link if entry.link.endswith("/") else entry.link + "/"
+        bulletins.append({
+            "id_anssi": "Non disponible",
+            "titre": entry.title,
+            "type": type_bulletin,
+            "date": entry.published,
+            "lien": entry.link,
+            "lien_json": lien_propre + "json/",
+            "cves": []
+        })
 
-#ÉTAPE 2
+# ÉTAPE 2
+cve_pattern = r"CVE-\d{4}-\d{4,7}"
+
 for b in bulletins:
-    response = requests.get(b["lien_json"])
-    if response.status_code == 200:
-        data = response.json()
-        b["cves"] = [item["name"] for item in data.get("cves", [])]
-        b["id_anssi"] = data.get("reference", "Non disponible")
+    try:
+        response = requests.get(b["lien_json"], timeout=10)
+        if response.status_code == 200:
+            data = response.json()
+            b["id_anssi"] = data.get("reference", "Non disponible")
+
+            cves_ref = [item["name"] for item in data.get("cves", []) if "name" in item]
+            cves_regex = re.findall(cve_pattern, str(data))
+            b["cves"] = list(set(cves_ref + cves_regex))
+    except requests.RequestException as e:
+        print(f"Erreur JSON ANSSI pour {b['lien_json']} : {e}")
     time.sleep(2)
 
-#ÉTAPE 3
+# ÉTAPE 3
 lignes_dataframe = []
 
 for b in bulletins:
     for cve_id in b["cves"]:
         print(f"Enrichissement de {cve_id}...")
-        
-        #API MITRE
-        url_mitre = f"https://cveawg.mitre.org/api/cve/{cve_id}"
-        resp_mitre = requests.get(url_mitre)
-        
+
         description = "Non disponible"
         cvss_score = None
         cvss_severity = "Non disponible"
@@ -46,52 +56,57 @@ for b in bulletins:
         vendor = "Non disponible"
         product_name = "Non disponible"
         versions = "Non disponible"
-        
-        if resp_mitre.status_code == 200:
-            cna = resp_mitre.json().get("containers", {}).get("cna", {})
-            
-      
-            descs = cna.get("descriptions", [])
-            if descs:
-                description = descs[0].get("value", "Non disponible")
-            
-           
-            metrics = cna.get("metrics", [])
-            if metrics:
-                if "cvssV3_1" in metrics[0]:
-                    cvss_score = metrics[0]["cvssV3_1"].get("baseScore")
-                    cvss_severity = metrics[0]["cvssV3_1"].get("baseSeverity","Non disponible")
-                elif "cvssV3_0" in metrics[0]:
-                    cvss_score = metrics[0]["cvssV3_0"].get("baseScore")
-                    cvss_severity = metrics[0]["cvssV3_0"].get("baseSeverity", "Non disponible")
-         
-            problemtype = cna.get("problemTypes", [])
-            if problemtype and "descriptions" in problemtype[0]:
-                cwe = problemtype[0]["descriptions"][0].get("cweId", "Non disponible")
-                cwe_desc = problemtype[0]["descriptions"][0].get("description", "Non disponible")
-         
-            affected = cna.get("affected", [])
-            if affected:
-                vendor = affected[0].get("vendor", "Non disponible")
-                product_name = affected[0].get("product", "Non disponible")
-                vers_list = [v["version"] for v in affected[0].get("versions", []) if v.get("status") == "affected"]
-                versions = ", ".join(vers_list) if vers_list else "Non disponible"
-        
-        time.sleep(2) 
-        
+
+        # API MITRE
+        url_mitre = f"https://cveawg.mitre.org/api/cve/{cve_id}"
+        try:
+            resp_mitre = requests.get(url_mitre, timeout=10)
+            if resp_mitre.status_code == 200:
+                cna = resp_mitre.json().get("containers", {}).get("cna", {})
+
+                descs = cna.get("descriptions", [])
+                if descs:
+                    description = descs[0].get("value", "Non disponible")
+
+                metrics = cna.get("metrics", [])
+                if metrics:
+                    if "cvssV3_1" in metrics[0]:
+                        cvss_score = metrics[0]["cvssV3_1"].get("baseScore")
+                        cvss_severity = metrics[0]["cvssV3_1"].get("baseSeverity", "Non disponible")
+                    elif "cvssV3_0" in metrics[0]:
+                        cvss_score = metrics[0]["cvssV3_0"].get("baseScore")
+                        cvss_severity = metrics[0]["cvssV3_0"].get("baseSeverity", "Non disponible")
+
+                problemtype = cna.get("problemTypes", [])
+                if problemtype and "descriptions" in problemtype[0]:
+                    cwe = problemtype[0]["descriptions"][0].get("cweId", "Non disponible")
+                    cwe_desc = problemtype[0]["descriptions"][0].get("description", "Non disponible")
+
+                affected = cna.get("affected", [])
+                if affected:
+                    vendor = affected[0].get("vendor", "Non disponible")
+                    product_name = affected[0].get("product", "Non disponible")
+                    vers_list = [v["version"] for v in affected[0].get("versions", []) if v.get("status") == "affected"]
+                    versions = ", ".join(vers_list) if vers_list else "Non disponible"
+        except requests.RequestException as e:
+            print(f"Erreur MITRE pour {cve_id} : {e}")
+
+        time.sleep(2)
+
         # API EPSS
         url_epss = f"https://api.first.org/data/v1/epss?cve={cve_id}"
-        resp_epss = requests.get(url_epss)
         epss_score = None
-        
-        if resp_epss.status_code == 200:
-            epss_data = resp_epss.json().get("data", [])
-            if epss_data:
-                epss_score = float(epss_data[0]["epss"])
-                
-        time.sleep(2)  
-        
-      
+        try:
+            resp_epss = requests.get(url_epss, timeout=10)
+            if resp_epss.status_code == 200:
+                epss_data = resp_epss.json().get("data", [])
+                if epss_data:
+                    epss_score = float(epss_data[0]["epss"])
+        except requests.RequestException as e:
+            print(f"Erreur EPSS pour {cve_id} : {e}")
+
+        time.sleep(2)
+
         lignes_dataframe.append({
             "ID ANSSI": b["id_anssi"],
             "Titre ANSSI": b["titre"],
@@ -112,5 +127,4 @@ for b in bulletins:
 
 print("Nombre de lignes collectées :", len(lignes_dataframe))
 
-c bon pour etapes 1 2 3 
-et donc tout les donnes sont dans ligne_dataframe
+#pour etape 4 tout est dans lignes_dataframe
